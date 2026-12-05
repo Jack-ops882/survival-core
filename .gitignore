@@ -1,0 +1,17 @@
+__pycache__/
+*.pyc
+.venv/
+venv/
+*.egg-info/
+build/
+dist/
+.pytest_cache/
+
+# runtime state and secrets: never commit
+.env
+*.env
+config.toml
+data/
+*.sqlite
+*.sqlite3
+KILL

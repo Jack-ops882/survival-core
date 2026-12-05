@@ -1,0 +1,104 @@
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+
+import pytest
+
+from survival import config as config_mod
+from survival.backtest import HistoricalData, odds, run
+from survival.bot import Bot
+from survival.brokers import PaperBroker
+from survival.config import BurnConfig, InstinctConfig
+from survival.data.base import DataRouter
+from survival.ledger import Ledger
+from survival.notify import RecordingNotifier
+from tests.conftest import T0, cfg, crypto, perp, series
+
+
+def make_bot(tmp_path, bars_by_symbol, instruments, now, born=None, **kw):
+    c = cfg(tmp_path, instruments=instruments, **kw)
+    hist = HistoricalData(bars_by_symbol)
+    ledger = Ledger(c.db_path, c.starting_capital, born=born or now)
+    clock = [now]
+    notes = RecordingNotifier()
+    bot = Bot(c, ledger, DataRouter({"hist": hist}, ttl_seconds=0), {"paper": PaperBroker()}, notes, lambda: clock[0])
+    return bot, clock, notes
+
+
+def day_after(bars, i=-1):
+    return datetime.fromtimestamp(bars[i].start + 86400, timezone.utc) + timedelta(minutes=10)
+
+
+def test_daily_cycle_opens_a_breakout_once_and_stops_it_out(tmp_path):
+    bars = series([100] * 130 + [110] + [104] + [80])
+    bot, clock, notes = make_bot(tmp_path, {"BTC-USD": bars[:131]}, [crypto()], day_after(bars, 130))
+    life = bot.cycle()
+    [pos] = bot.ledger.positions().values()
+    assert pos.qty > 0 and pos.stop < 110 and life.phase in {"thriving", "steady"}
+    assert any("OPENED LONG BTC-USD" in m for m in notes.messages)
+    bot.cycle()  # same day: no second evaluation
+    assert sum("Daily" in m for m in notes.messages) == 1
+    # two days later the price gaps below the stop
+    bot.data.providers["hist"] = HistoricalData({"BTC-USD": bars})
+    clock[0] = day_after(bars)
+    bot.cycle()
+    assert bot.ledger.positions() == {}
+    assert any(m.startswith("STOP BTC-USD") for m in notes.messages)
+
+
+def test_rising_cost_of_living_kills_a_bot_that_does_not_grow(tmp_path):
+    flat = series([100.0] * 200)
+    burn = BurnConfig(base_per_day=5.0, escalation="daily", rate=0.10)
+    bot, clock, notes = make_bot(tmp_path, {"BTC-USD": flat}, [crypto()], day_after(flat, 130), burn=burn)
+    for _ in range(40):
+        bot.cycle()
+        clock[0] += timedelta(days=1)
+        if bot.ledger.dead:
+            break
+    assert bot.ledger.dead
+    assert any(m.startswith("DEAD.") for m in notes.messages)
+    assert bot.cycle().dead  # stays dead
+
+
+def test_pressure_grows_position_size(tmp_path):
+    up = series([100] * 130 + [110])
+    calm, _, _ = make_bot(tmp_path / "a", {"GOLD": up}, [perp()], day_after(up))
+    calm.cycle()
+    calm_qty = calm.ledger.positions()["GOLD"].qty
+    burn = BurnConfig(base_per_day=0.0, escalation="none", rate=0.0)
+    inst = InstinctConfig(comfort_runway_days=100000, max_size_multiplier=3.0, max_risk_pct=10.0)
+    hot, _, _ = make_bot(tmp_path / "b", {"GOLD": up}, [perp()], day_after(up), burn=BurnConfig(base_per_day=0.5),
+                         instinct=inst)
+    hot.cycle()
+    assert hot.ledger.positions()["GOLD"].qty > calm_qty * 1.5
+
+
+def test_kill_file_blocks_entries(tmp_path):
+    up = series([100] * 130 + [110])
+    bot, _, notes = make_bot(tmp_path, {"BTC-USD": up}, [crypto()], day_after(up))
+    bot.cfg.kill_file.write_text("stop")
+    bot.cycle()
+    assert bot.ledger.positions() == {} and any("Kill file" in m for m in notes.messages)
+
+
+def test_backtest_and_odds_run_the_same_bot(tmp_path):
+    import math
+
+    closes = [100 * (1 + 0.3 * math.sin(i / 15)) for i in range(400)]
+    hist = HistoricalData({"BTC-USD": series(closes)})
+    c = cfg(tmp_path, instruments=[crypto()], burn=BurnConfig(base_per_day=0.05, escalation="weekly", rate=0.05))
+    start = T0 + timedelta(days=130)
+    res = run(c, hist, start, start + timedelta(days=200))
+    assert res.trades > 0 and res.costs_paid > 0
+    results, text = odds(c, hist, start, start + timedelta(days=260), horizon_days=60, every_days=30)
+    assert len(results) >= 5 and "lives of 60 days" in text
+
+
+def test_example_config_loads():
+    c = config_mod.load(Path(__file__).parent.parent / "config.example.toml", env_path=Path("/nonexistent"))
+    assert c.mode == "paper" and len(c.instruments) == 8
+    assert {i.asset_class for i in c.instruments} >= {"crypto", "etf", "stock", "commodity", "fx"}
+
+
+def test_live_needs_the_confirm_phrase(tmp_path):
+    with pytest.raises(ValueError, match="SURVIVAL_LIVE_CONFIRM"):
+        cfg(tmp_path, mode="live")
