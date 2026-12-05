@@ -42,12 +42,16 @@ class InstinctConfig:
 
 @dataclass
 class StrategyConfig:
+    # "breakout" (built in), "path/to/file.py:ClassName", or "module.path:ClassName". See survival/strategy/__init__.py.
     name: str = "breakout"
+    # settings used by the built-in breakout
     entry_days: int = 20
     exit_days: int = 10
     trend_days: int = 100
     stop_atr: float = 2.0
     regime: str = "self"  # "self" = each market's own trend average, or a symbol such as "BTC-USD"
+    # anything your own strategy needs: [strategy.params] in config.toml
+    params: dict = field(default_factory=dict)
 
 
 @dataclass

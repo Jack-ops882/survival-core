@@ -15,7 +15,7 @@ from survival.life.burn import CostOfLiving
 from survival.life.instinct import LifeState, SurvivalInstinct
 from survival.notify import Notifier
 from survival.risk import size_entry
-from survival.strategy.breakout import Breakout, view
+from survival.strategy import Strategy, load_strategy
 from survival.types import Instrument, OrderRequest, Quote
 
 log = logging.getLogger("survival")
@@ -27,7 +27,7 @@ def utcnow() -> datetime:
 
 class Bot:
     def __init__(self, cfg: Config, ledger: Ledger, data: DataRouter, brokers: dict[str, Broker],
-                 notifier: Notifier, clock=utcnow):
+                 notifier: Notifier, clock=utcnow, strategy: Strategy | None = None):
         self.cfg = cfg
         self.ledger = ledger
         self.data = data
@@ -36,7 +36,7 @@ class Bot:
         self.clock = clock
         self.living = CostOfLiving(cfg.burn, ledger.born)
         self.instinct = SurvivalInstinct(cfg.instinct, ledger.starting_capital)
-        self.strategy = Breakout(cfg.strategy)
+        self.strategy = strategy or load_strategy(cfg.strategy)
         self.by_symbol = {i.symbol: i for i in cfg.instruments}
 
     # ---- helpers ------------------------------------------------------------------------------
@@ -130,21 +130,16 @@ class Bot:
                     self.notifier.send(f"STOP {symbol} at {fill:.6g}. P&L {pnl:+.2f}.")
 
     def daily(self, now: datetime) -> None:
-        days = self.cfg.strategy.trend_days + 40
-        views = {}
+        bars = {}
         for inst in self.cfg.instruments:
             try:
-                v = view(self.data.bars(inst, now, days), self.cfg.strategy, now)
+                bars[inst.symbol] = self.data.bars(inst, now, self.strategy.history_days)
             except Exception as exc:
                 log.warning("bars %s failed: %s", inst.symbol, exc)
-                continue
-            if v is not None:
-                views[inst.symbol] = v
         lines = []
         exited = set()
         for symbol, pos in self.ledger.positions().items():
-            v = views.get(symbol)
-            if v is not None and self.strategy.exit_due(v, pos.direction):
+            if symbol in bars and self.strategy.exit_due(symbol, bars[symbol], pos.direction, now):
                 q = self._quotes([symbol], now).get(symbol)
                 pnl = self.close(symbol, q, "exit rule", now) if q else None
                 if pnl is not None:
@@ -158,7 +153,12 @@ class Bot:
         elif self.halted():
             skip = set(self.by_symbol)
             lines.append(f"Halted: {self.halted()}")
-        for sig in self.strategy.signals(views, self.cfg.instruments, skip):
+        for sig in self.strategy.signals(bars, self.cfg.instruments, skip, now):
+            if sig.symbol not in self.by_symbol or sig.direction not in (1, -1):
+                log.warning("strategy returned an unusable signal: %s", sig)
+                continue
+            if sig.symbol in skip or sig.symbol in self.ledger.positions():
+                continue  # enforced here too, so a strategy that ignores `skip` can't double up
             inst = self.by_symbol[sig.symbol]
             q = self._quotes([sig.symbol], now).get(sig.symbol)
             if q is None:

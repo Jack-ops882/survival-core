@@ -8,6 +8,11 @@ so its **runway** shrinks unless it earns faster than it burns. As the runway sh
 instinct** raises the pressure, and pressure makes it **bet bigger**, inside hard caps. If net worth
 reaches the **death line**, it closes everything and never trades again.
 
+**This is a foundation, not a finished trader. Bring your own strategy.** The bot handles the life
+(costs, runway, pressure, sizing, stops, death) and the plumbing (brokers, data, books, backtests). The
+strategy decides what to trade, and it's meant to be yours. One reference strategy and one template ship
+with it. See [Bring your own strategy](#bring-your-own-strategy).
+
 Paper by default. Nothing here moves money between accounts, and live trading needs an explicit
 confirmation phrase.
 
@@ -45,14 +50,67 @@ biggest trends (NVDA and gold). Funding, borrow fees and partial fills are not m
 unofficial and delayed, and the past does not repeat on schedule. Run your own backtest before trusting
 any setting.
 
+## Bring your own strategy
+
+The included breakout is a reference. In the backtests it came from, it had a modest edge on crypto and
+little to none on stocks, futures and FX after costs. Don't run it with real money just because it's
+the default: write your own, then let the backtester tell you how often it survives.
+
+A strategy is any class with three things (full contract in `survival/strategy/base.py`):
+
+```python
+class MyStrategy:
+    def __init__(self, cfg):                 # cfg.params holds your [strategy.params] settings
+        self.history_days = 60               # daily bars to fetch per instrument
+
+    def signals(self, bars, instruments, skip, now):
+        # bars: {symbol: [Bar, ...]} oldest first; the newest may be unfinished: use completed(bars, now)
+        # return [Signal(symbol, direction=1 or -1, strength, stop, reason)], strongest first
+        ...
+
+    def exit_due(self, symbol, bars, direction, now):
+        # True to close the open position at today's close
+        ...
+```
+
+Your strategy only decides what to trade and why, and where the protective stop goes. The bot does the
+rest: it sizes every trade by the distance to your stop and the current pressure, enforces the caps,
+watches the stops, skips symbols already held, charges the cost of living, and handles death. A signal
+for an instrument that isn't shortable can't open a short.
+
+Start from the template:
+
+```bash
+cp strategies/sma_cross.py strategies/my_strategy.py   # edit the rules
+```
+
+```toml
+[strategy]
+name = "strategies/my_strategy.py:MyStrategy"   # or "my_package.module:MyStrategy" if installed
+
+[strategy.params]
+lookback = 30
+```
+
+```bash
+survival backtest --start 2023-12-01 --end 2026-12-01 --odds --horizon 365
+```
+
+Ground rules that keep a backtest honest: decide only on completed bars, don't tune settings on the same
+period you judge them on, and include realistic `fee_rate` and `slippage` for every instrument.
+
 ## Layout
 
 ```
+strategies/
+  sma_cross.py        template strategy: copy it to start your own
 survival/
+  strategy/base.py    the strategy contract (Signal, history_days, signals, exit_due) and helpers
+  strategy/breakout.py  reference strategy: daily Donchian breakout, long and short, no profit target
+  strategy/__init__.py  load_strategy: built-in name, "file.py:Class" or "module:Class"
   life/burn.py        cost of living: the escalating schedule and exact accrual
   life/instinct.py    runway -> pressure -> risk, phases, death
   risk.py             position sizing and caps (per position, gross exposure, cash-only, minimums, shorts)
-  strategy/breakout.py  daily Donchian breakout, long and short, no profit target
   ledger.py           the bot's books in SQLite: cash, signed positions, fills, costs, trades, snapshots
   bot.py              the cycle: pay to live, assess, die if needed, stops, once-a-day strategy
   brokers/            paper, manual (alerts for wallets with no API), coinbase, alpaca
@@ -113,4 +171,9 @@ outcome halts entries; death closes every position.
 ## Not built yet
 
 Reconciliation with broker balances, limit/maker orders, exchange-side stops (stops are watched by the
-bot, so they only work while it runs), funding and borrow costs in backtests, more strategies.
+bot, so they only work while it runs), and funding and borrow costs in backtests.
+
+## License
+
+MIT. See [LICENSE](LICENSE). Use, change and share it freely. It comes with no warranty: trading can
+lose all the money you put in, and the bot's own death line is no guarantee of anything.

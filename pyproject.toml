@@ -7,6 +7,7 @@ name = "survival-core"
 version = "0.1.0"
 description = "Foundation for a multi-asset trading bot that must earn its keep: a rising cost of living, a runway, pressure, and death."
 readme = "README.md"
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = ["httpx>=0.27"]
 

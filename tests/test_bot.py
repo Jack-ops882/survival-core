@@ -93,6 +93,51 @@ def test_backtest_and_odds_run_the_same_bot(tmp_path):
     assert len(results) >= 5 and "lives of 60 days" in text
 
 
+def test_backtest_runs_a_user_strategy_from_a_file(tmp_path):
+    import math
+
+    from survival.config import StrategyConfig
+
+    root = Path(__file__).parent.parent
+    strat = StrategyConfig(name=f"{root}/strategies/sma_cross.py:SmaCross", params={"fast": 10, "slow": 30})
+    closes = [100 * (1 + 0.3 * math.sin(i / 20)) for i in range(500)]
+    c = cfg(tmp_path, instruments=[crypto()], strategy=strat)
+    start = T0 + timedelta(days=100)
+    res = run(c, HistoricalData({"BTC-USD": series(closes)}), start, start + timedelta(days=300))
+    assert res.trades > 0
+
+
+class Sloppy:
+    """A strategy that ignores `skip` and repeats itself; the bot must still never double up."""
+
+    history_days = 5
+
+    def signals(self, bars, instruments, skip, now):
+        from survival.strategy import Signal
+
+        return [Signal("GOLD", 1, 1.0, 50.0, "again"), Signal("GOLD", 1, 0.9, 50.0, "and again"),
+                Signal("NOPE", 1, 0.5, 1.0, "unknown symbol")]
+
+    def exit_due(self, symbol, bars, direction, now):
+        return False
+
+
+def test_bot_guards_against_a_sloppy_strategy(tmp_path):
+    bars = series([100.0] * 10)
+    c = cfg(tmp_path, instruments=[perp()])
+    ledger = Ledger(c.db_path, c.starting_capital, born=day_after(bars))
+    clock = [day_after(bars)]
+    bot = Bot(c, ledger, DataRouter({"hist": HistoricalData({"GOLD": bars})}, ttl_seconds=0),
+              {"paper": PaperBroker()}, RecordingNotifier(), lambda: clock[0], strategy=Sloppy())
+    bot.cycle()
+    assert len(bot.ledger.positions()) == 1
+    clock[0] += timedelta(days=1)
+    bot.cycle()  # next day the same signals again
+    assert len(bot.ledger.trades()) == 0 and len(bot.ledger.positions()) == 1
+    fills = bot.ledger.conn.execute("SELECT COUNT(*) AS n FROM fills").fetchone()["n"]
+    assert fills == 1
+
+
 def test_example_config_loads():
     c = config_mod.load(Path(__file__).parent.parent / "config.example.toml", env_path=Path("/nonexistent"))
     assert c.mode == "paper" and len(c.instruments) == 8

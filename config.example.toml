@@ -32,13 +32,23 @@ max_gross_exposure = 1.5    # all positions together vs net worth (above 1 needs
 max_positions = 6
 
 # ---- strategy ------------------------------------------------------------------------------------
+# The built-in breakout is a reference, not a recommendation. Bring your own: copy
+# strategies/sma_cross.py, change the rules, point `name` at it, and backtest with --odds.
+#   name = "strategies/sma_cross.py:SmaCross"     (a .py file)
+#   name = "my_package.momentum:Momentum"          (an importable module)
+# Your strategy's own settings go under [strategy.params].
 [strategy]
 name = "breakout"
-entry_days = 20
+entry_days = 20             # entry_days .. regime are the breakout's settings
 exit_days = 10
 trend_days = 100
 stop_atr = 2.0
 regime = "self"             # "self" = each market's own trend, or one symbol for all (e.g. "BTC-USD")
+
+[strategy.params]           # read by custom strategies; the breakout ignores it
+fast = 20
+slow = 50
+stop_atr = 2.5
 
 # ---- instruments ---------------------------------------------------------------------------------
 # data:   coinbase (crypto, keyless) | yahoo (stocks, ETFs, futures like GC=F, FX like EURUSD=X)
