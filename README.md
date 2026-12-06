@@ -117,6 +117,7 @@ survival/
   data/               coinbase (crypto), yahoo (stocks, ETFs, futures, FX), retrying HTTP
   backtest.py         replays history through the same Bot; `odds` runs many lives
   app.py              wiring: register new brokers and data providers here
+tests/                pytest suite
 ```
 
 ## Quick start (paper)
@@ -165,6 +166,9 @@ HAND: SELL 2 GC-PERP at market" to Telegram and books the trade as taken.
 3. Start small. The bot keeps its own books and does not reconcile against broker balances yet, so run one
    broker per bot, don't trade the same account by hand, and start a new `db_path` for each new account.
 
+The Coinbase and Alpaca adapters are tested against mocked API responses only. They have not yet placed
+an order on a real account, so watch the first live orders by hand.
+
 Safety switches: create the `kill_file` to block entries (stops and exits still run); an unknown order
 outcome halts entries; death closes every position.
 
@@ -175,5 +179,6 @@ bot, so they only work while it runs), and funding and borrow costs in backtests
 
 ## License
 
-MIT. See [LICENSE](LICENSE). Use, change and share it freely. It comes with no warranty: trading can
-lose all the money you put in, and the bot's own death line is no guarantee of anything.
+MIT. See [LICENSE](LICENSE). Use, change and share it freely. It comes with no warranty and is not
+financial advice: trading can lose all the money you put in, and the bot's own death line is no
+guarantee of anything.

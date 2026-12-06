@@ -11,7 +11,7 @@ dist/
 .env
 *.env
 config.toml
-data/
+/data/
 *.sqlite
 *.sqlite3
 KILL
