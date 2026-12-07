@@ -121,14 +121,32 @@ def odds(cfg: Config, history: HistoricalData, first: datetime, last: datetime, 
     return results, text
 
 
+def _completed_before(bars: list[Bar], when: datetime) -> int:
+    cutoff = when.timestamp()
+    return sum(1 for b in bars if b.start + b.seconds <= cutoff)
+
+
 def fetch_history(cfg: Config, start: datetime, end: datetime) -> HistoricalData:
     from survival.app import PROVIDERS
+    from survival.strategy import load_strategy
 
-    lookback = cfg.strategy.trend_days + 60
-    days = (end - start).days + lookback
+    # The bot asks the strategy for `history_days` bars live, so the backtest must warm up the same way.
+    # Bars are daily sessions, so allow for weekends and holidays when turning them into calendar days.
+    strategy = load_strategy(cfg.strategy)
+    warmup = max(cfg.strategy.trend_days + 60, int(strategy.history_days * 1.5) + 30)
+    span = (end - start).days
     out: dict[str, list[Bar]] = {}
     providers = {}
     for inst in cfg.instruments:
+        if inst.data_id in out:
+            continue
         p = providers.setdefault(inst.data, PROVIDERS[inst.data]())
-        out[inst.data_id] = p.daily_bars(inst.data_id, end.astimezone(timezone.utc), days)
+        days = span + warmup
+        series = p.daily_bars(inst.data_id, end.astimezone(timezone.utc), days)
+        # Weekends, holidays and data gaps can leave a calendar window short of the bars the strategy asked
+        # for; widen it (at most twice) until the warm-up really holds `history_days` completed bars.
+        while _completed_before(series, start) < strategy.history_days and days - span < warmup * 4:
+            days = span + (days - span) * 2
+            series = p.daily_bars(inst.data_id, end.astimezone(timezone.utc), days)
+        out[inst.data_id] = series
     return HistoricalData(out)

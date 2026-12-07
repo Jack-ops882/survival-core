@@ -96,10 +96,10 @@ class Bot:
         if life.dead:
             self.die(now, quotes, prices, life)
             return self.state(prices, now)
-        self.check_stops(now, quotes)
+        stopped = self.check_stops(now, quotes)
         if self._daily_due(now):
             self.ledger.set("last_eval_day", now.strftime("%Y-%m-%d"))
-            self.daily(now)
+            self.daily(now, skip_extra=stopped)
         positions = self.ledger.positions()
         quotes.update(self._quotes([s for s in positions if s not in quotes], now))
         prices = {s: q.mid for s, q in quotes.items()}
@@ -111,7 +111,9 @@ class Bot:
         minutes = now.hour * 60 + now.minute
         return self.ledger.get("last_eval_day") != now.strftime("%Y-%m-%d") and minutes >= self.cfg.eval_minute
 
-    def check_stops(self, now: datetime, quotes: dict[str, Quote]) -> None:
+    def check_stops(self, now: datetime, quotes: dict[str, Quote]) -> set[str]:
+        """Close every position whose protective stop was touched; return the symbols that were closed."""
+        stopped: set[str] = set()
         for symbol, pos in self.ledger.positions().items():
             if pos.stop is None or symbol not in quotes:
                 continue
@@ -127,9 +129,11 @@ class Bot:
             if hit:
                 pnl = self.close(symbol, Quote(symbol, fill, fill, now), "stop", now)
                 if pnl is not None:
+                    stopped.add(symbol)
                     self.notifier.send(f"STOP {symbol} at {fill:.6g}. P&L {pnl:+.2f}.")
+        return stopped
 
-    def daily(self, now: datetime) -> None:
+    def daily(self, now: datetime, skip_extra: set[str] | None = None) -> None:
         bars = {}
         for inst in self.cfg.instruments:
             try:
@@ -146,7 +150,8 @@ class Bot:
                     exited.add(symbol)
                     lines.append(f"CLOSED {symbol} ({'long' if pos.qty > 0 else 'short'}) P&L {pnl:+.2f}")
         held = set(self.ledger.positions())
-        skip = held | exited
+        # A symbol stopped out earlier in this same cycle must not be re-entered at today's close.
+        skip = held | exited | (skip_extra or set())
         if self.cfg.kill_file.exists():
             skip = set(self.by_symbol)
             lines.append("Kill file present: no new entries.")
@@ -154,6 +159,10 @@ class Bot:
             skip = set(self.by_symbol)
             lines.append(f"Halted: {self.halted()}")
         for sig in self.strategy.signals(bars, self.cfg.instruments, skip, now):
+            if self.halted():
+                # An earlier order in this same loop had an unknown outcome: do not add new risk on top.
+                lines.append(f"Halted: {self.halted()} (no further entries this cycle)")
+                break
             if sig.symbol not in self.by_symbol or sig.direction not in (1, -1):
                 log.warning("strategy returned an unusable signal: %s", sig)
                 continue
@@ -187,6 +196,20 @@ class Bot:
             q = quotes.get(symbol)
             if q is not None:
                 self.close(symbol, q, "death", now)
+        leftover = self.ledger.positions()
+        if leftover:
+            # Death is permanent, so these can only be closed by hand: say exactly what is open and that it is unwatched.
+            # Keep a more specific halt (e.g. "outcome unknown") if one already explains why the close failed.
+            if not self.halted():
+                self.ledger.set("halt", f"death could not close {', '.join(leftover)}")
+            detail = ", ".join(
+                f"{symbol} {pos.qty:+.6g} (stop {pos.stop if pos.stop is not None else 'none'})"
+                for symbol, pos in leftover.items()
+            )
+            self.notifier.send(
+                f"DEATH LEFT OPEN POSITIONS: {detail}. The bot has stopped, so their protective stops are no "
+                "longer watched. Close them by hand; the ledger is dead."
+            )
         cause = f"net worth {life.net_worth:.2f} hit the death line {self.cfg.instinct.death_line:.2f}"
         self.ledger.mark_dead(now, cause)
         trades = self.ledger.trades()
