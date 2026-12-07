@@ -6,7 +6,8 @@ It trades any mix of crypto, stocks, ETFs, commodities and FX through any broker
 minute it is charged a **cost of living that rises over time**. That cost comes out of its net worth,
 so its **runway** shrinks unless it earns faster than it burns. As the runway shrinks, its **survival
 instinct** raises the pressure, and pressure makes it **bet bigger**, inside hard caps. If net worth
-reaches the **death line**, it closes everything and never trades again.
+reaches the **death line**, it tries to close every position (anything a venue refuses is reported to you)
+and never trades again.
 
 **This is a foundation, not a finished trader. Bring your own strategy.** The bot handles the life
 (costs, runway, pressure, sizing, stops, death) and the plumbing (brokers, data, books, backtests). The
@@ -25,7 +26,7 @@ runway (days)    = (net worth - death_line) / daily_rate
 pressure         = 0 while runway >= comfort_runway_days, rising to 1 as runway reaches 0
 risk per trade   = base_risk_pct * (1 + pressure * (max_size_multiplier - 1)), capped at max_risk_pct
 position size    = (net worth * risk per trade) / distance to the stop, cut by the position, exposure and cash caps
-death            = net worth <= death_line: close everything, record the cause, stop forever
+death            = net worth <= death_line: close everything it can, record the cause, stop forever
 ```
 
 Phases reported every day: `thriving` (no pressure, above starting capital), `steady`, `pressured`,
@@ -170,7 +171,8 @@ The Coinbase and Alpaca adapters are tested against mocked API responses only. T
 an order on a real account, so watch the first live orders by hand.
 
 Safety switches: create the `kill_file` to block entries (stops and exits still run); an unknown order
-outcome halts entries; death closes every position.
+outcome halts entries; death tries to close every position and reports any it could not close (their
+stops stop being watched once the bot stops).
 
 ## Not built yet
 

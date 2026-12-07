@@ -149,7 +149,7 @@ def test_coinbase_quote_sized_buy_still_converts_base_size():
     assert result.status == "filled" and abs(result.filled_qty - 0.5) < 1e-12
 
 
-# 4. The backtest must warm up as many bars as the strategy asks for at runtime.
+# 4. The backtest must warm up as many bars as the strategy asks for at runtime, even with gaps.
 def test_fetch_history_warms_up_the_strategys_history_days(tmp_path, monkeypatch):
     import survival.app as app
 
@@ -173,6 +173,44 @@ def test_fetch_history_warms_up_the_strategys_history_days(tmp_path, monkeypatch
     span = (end - start).days
     # SmaCross(fast=20, slow=200).history_days == 230; the old lookback was trend_days + 60 == 160.
     assert seen["days"] - span >= 230
+
+
+def test_fetch_history_widens_the_window_when_gaps_leave_it_short(tmp_path, monkeypatch):
+    import survival.app as app
+
+    calls = []
+
+    class GappedProvider:
+        name = "gapped"
+
+        def daily_bars(self, symbol, now, days):
+            calls.append(days)
+            start = now - timedelta(days=days)
+            bars = []
+            for i in range(days):
+                d = start + timedelta(days=i)
+                if d.weekday() >= 5:  # weekends
+                    continue
+                if d.timetuple().tm_yday % 37 == 0:  # about ten holidays a year
+                    continue
+                if (d.toordinal() * 7919) % 100 < 10:  # ~10% missing sessions
+                    continue
+                px = 100.0 + i * 0.01
+                bars.append(Bar(int(datetime(d.year, d.month, d.day, tzinfo=timezone.utc).timestamp()),
+                                px, px * 1.01, px * 0.99, px))
+            return bars
+
+        def quote(self, symbol, now):
+            raise ValueError("offline")
+
+    monkeypatch.setitem(app.PROVIDERS, "gapped", GappedProvider)
+    strategy = StrategyConfig(name=f"{ROOT}/strategies/sma_cross.py:SmaCross", params={"fast": 100, "slow": 300})
+    c = cfg(tmp_path, instruments=[crypto(data="gapped")], strategy=strategy)
+    start, end = T0, T0 + timedelta(days=400)
+    history = fetch_history(c, start, end)
+    ready = [b for b in history.bars["BTC-USD"] if b.start + b.seconds <= start.timestamp()]
+    assert len(ready) >= 330  # SmaCross(100, 300).history_days == 330
+    assert len(calls) >= 2 and calls[-1] > calls[0]  # the first window was short, so it was widened
 
 
 # 5. Death is permanent, so anything it could not close must be flagged, never silently kept.
@@ -200,10 +238,51 @@ def test_death_flags_positions_it_could_not_close(tmp_path):
     assert life.dead and bot.ledger.dead
     assert inst.symbol in bot.ledger.positions()  # the venue refused; the books stay honest
     assert inst.symbol in bot.halted()
-    assert any("DEATH LEFT OPEN POSITIONS" in m and inst.symbol in m for m in notes.messages)
+    message = next(m for m in notes.messages if "DEATH LEFT OPEN POSITIONS" in m)
+    assert f"{inst.symbol} +0.5" in message and "stop none" in message  # what is open, at what size
+    assert "no longer watched" in message  # nothing monitors the stop after death
 
 
-# 6. A stop-out is an exit: the symbol belongs in `skip` for the rest of that cycle.
+# 6. A pending order must stop the rest of the entry loop: no new risk on an unknown outcome.
+class TwoSignals:
+    history_days = 5
+
+    def signals(self, bars, instruments, skip, now):
+        return [Signal("GOLD", 1, 1.0, 90.0, "first"), Signal("SPY", 1, 0.5, 90.0, "second")]
+
+    def exit_due(self, symbol, bars, direction, now):
+        return False
+
+
+def test_pending_entry_stops_the_rest_of_the_signal_loop(tmp_path):
+    calls = []
+
+    class PendingFirst:
+        name = "paper"
+
+        def submit(self, order, quote):
+            calls.append(order.instrument.symbol)
+            if order.instrument.symbol == "GOLD":
+                return OrderResult("pending", message="gateway timeout")
+            return OrderResult("filled", order.qty, quote.ask, 0.0)
+
+    bars = series([100.0] * 5)
+    gold = perp(fee_rate=0.0, slippage=0.0)
+    spy = Instrument("SPY", "etf", "hist", "paper", fee_rate=0.0, slippage=0.0, min_order=1)
+    c = cfg(tmp_path, instruments=[gold, spy])
+    now = day_after(bars)
+    ledger = Ledger(c.db_path, c.starting_capital, born=now)
+    notes = RecordingNotifier()
+    bot = Bot(c, ledger, DataRouter({"hist": HistoricalData({"GOLD": bars, "SPY": bars})}, ttl_seconds=0),
+              {"paper": PendingFirst()}, notes, lambda: now, strategy=TwoSignals())
+    bot.cycle()
+    assert calls == ["GOLD"]  # the pending GOLD order halted entries before SPY was tried
+    assert ledger.positions() == {}
+    assert "GOLD" in bot.halted()
+    assert any("no further entries" in m for m in notes.messages)
+
+
+# 7. A stop-out is an exit: the symbol belongs in `skip` for the rest of that cycle.
 class AlwaysLong:
     history_days = 5
 
@@ -233,7 +312,7 @@ def test_stop_out_is_not_reentered_in_the_same_cycle(tmp_path):
     assert any(m.startswith("STOP GOLD") for m in notes.messages)
 
 
-# 7. The cash-only cap must survive the slippage the fill actually pays.
+# 8. The cash-only cap must survive the slippage the fill actually pays.
 def test_cash_only_sizing_never_overspends_cash(tmp_path):
     inst = crypto(fee_rate=0.001, slippage=0.02, min_order=1)
     caps = InstinctConfig(max_position_fraction=1.0, max_gross_exposure=2.0)

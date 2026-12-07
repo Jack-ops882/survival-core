@@ -159,6 +159,10 @@ class Bot:
             skip = set(self.by_symbol)
             lines.append(f"Halted: {self.halted()}")
         for sig in self.strategy.signals(bars, self.cfg.instruments, skip, now):
+            if self.halted():
+                # An earlier order in this same loop had an unknown outcome: do not add new risk on top.
+                lines.append(f"Halted: {self.halted()} (no further entries this cycle)")
+                break
             if sig.symbol not in self.by_symbol or sig.direction not in (1, -1):
                 log.warning("strategy returned an unusable signal: %s", sig)
                 continue
@@ -192,15 +196,19 @@ class Bot:
             q = quotes.get(symbol)
             if q is not None:
                 self.close(symbol, q, "death", now)
-        leftover = list(self.ledger.positions())
+        leftover = self.ledger.positions()
         if leftover:
-            # Death is permanent, so these can only be closed by hand: say so instead of leaving them silently open.
+            # Death is permanent, so these can only be closed by hand: say exactly what is open and that it is unwatched.
             # Keep a more specific halt (e.g. "outcome unknown") if one already explains why the close failed.
             if not self.halted():
                 self.ledger.set("halt", f"death could not close {', '.join(leftover)}")
+            detail = ", ".join(
+                f"{symbol} {pos.qty:+.6g} (stop {pos.stop if pos.stop is not None else 'none'})"
+                for symbol, pos in leftover.items()
+            )
             self.notifier.send(
-                f"DEATH LEFT OPEN POSITIONS: {', '.join(leftover)} could not be closed (no quote or a rejected order). "
-                "Close them by hand; the ledger is dead."
+                f"DEATH LEFT OPEN POSITIONS: {detail}. The bot has stopped, so their protective stops are no "
+                "longer watched. Close them by hand; the ledger is dead."
             )
         cause = f"net worth {life.net_worth:.2f} hit the death line {self.cfg.instinct.death_line:.2f}"
         self.ledger.mark_dead(now, cause)
