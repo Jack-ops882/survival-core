@@ -3,7 +3,7 @@
 qty = (net worth * risk %) / distance to the stop, then cut to:
 - one position's notional <= net worth * max_position_fraction
 - all positions' notional  <= net worth * max_gross_exposure
-- cash-only (margin = false) accounts: notional + fee <= cash
+- cash-only (margin = false) accounts: notional at the quote, plus slippage and the fee, fits in cash
 - whole units where qty_step says so; nothing below the instrument's min_order
 Shorts need an instrument with shortable = true and margin = true.
 """
@@ -64,7 +64,8 @@ def size_entry(
     if not inst.margin:
         if cash <= 0:
             return _skip("no cash left (cash-only account)")
-        notional = min(notional, cash / (1 + inst.fee_rate))
+        # The fill pays slippage on top of this quote, so cap the order at what cash can still pay for.
+        notional = min(notional, cash / ((1 + inst.fee_rate) * (1 + inst.slippage)))
     qty = notional / price
     if inst.qty_step > 0:
         qty = math.floor(qty / inst.qty_step + 1e-9) * inst.qty_step

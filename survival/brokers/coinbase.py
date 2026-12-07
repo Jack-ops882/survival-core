@@ -56,15 +56,27 @@ class CoinbaseBroker:
         order_id = (placed.get("success_response") or {}).get("order_id") or placed.get("order_id", "")
         raw: dict = {}
         for _ in range(self.poll_attempts):
-            raw = _as_dict(self.client.get_order(order_id))
+            try:
+                raw = _as_dict(self.client.get_order(order_id))
+            except Exception as exc:  # the order exists; we just cannot read its state
+                return OrderResult("pending", broker_order_id=order_id,
+                                   message=f"could not read the order ({type(exc).__name__}); check it by hand")
             raw = raw.get("order", raw)
             status = raw.get("status")
-            if status in {"FILLED", "CANCELLED", "EXPIRED"} and float(raw.get("filled_size") or 0) > 0:
-                avg = float(raw.get("average_filled_price") or 0)
+            if status in {"FILLED", "CANCELLED", "EXPIRED"}:
                 size = float(raw.get("filled_size") or 0)
-                qty = size / avg if raw.get("size_in_quote") and avg > 0 else size
-                return OrderResult("filled", qty, avg, float(raw.get("total_fees") or 0), broker_order_id=order_id, raw=raw)
-            if status in {"CANCELLED", "EXPIRED", "FAILED"}:
+                if size > 0:
+                    avg = float(raw.get("average_filled_price") or 0)
+                    if avg <= 0:
+                        return OrderResult("pending", broker_order_id=order_id,
+                                           message=f"{status} with {size} filled and no average price; check it by hand",
+                                           raw=raw)
+                    qty = size / avg if raw.get("size_in_quote") else size
+                    return OrderResult("filled", qty, avg, float(raw.get("total_fees") or 0), broker_order_id=order_id, raw=raw)
+                if status in {"CANCELLED", "EXPIRED"}:
+                    return OrderResult("rejected", broker_order_id=order_id, message=str(status), raw=raw)
+                # FILLED with no size reported yet: poll again rather than call it rejected.
+            if status == "FAILED":
                 return OrderResult("rejected", broker_order_id=order_id, message=str(status), raw=raw)
             self.sleep(self.poll_seconds)
         return OrderResult("pending", broker_order_id=order_id, message="not filled yet; check it by hand", raw=raw)

@@ -123,9 +123,12 @@ def odds(cfg: Config, history: HistoricalData, first: datetime, last: datetime, 
 
 def fetch_history(cfg: Config, start: datetime, end: datetime) -> HistoricalData:
     from survival.app import PROVIDERS
+    from survival.strategy import load_strategy
 
-    lookback = cfg.strategy.trend_days + 60
-    days = (end - start).days + lookback
+    # The bot asks the strategy for `history_days` bars live, so the backtest must warm up the same way.
+    # Bars are daily sessions, so allow for weekends and holidays when turning them into calendar days.
+    warmup = max(cfg.strategy.trend_days + 60, int(load_strategy(cfg.strategy).history_days * 1.5) + 30)
+    days = (end - start).days + warmup
     out: dict[str, list[Bar]] = {}
     providers = {}
     for inst in cfg.instruments:
